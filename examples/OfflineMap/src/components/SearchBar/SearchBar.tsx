@@ -79,8 +79,8 @@ export const SearchBar = ({
         searchBarPlacement === 'center'
             ? { left: '10%' as const, right: '10%' as const }
             : searchBarPlacement === 'right'
-            ? { left: 80, right: 16 }
-            : undefined;
+              ? { left: 80, right: 16 }
+              : undefined;
     return (
         <View style={[styles.container, placement, style]}>
             <View style={[styles.inputRow, { backgroundColor }]}>

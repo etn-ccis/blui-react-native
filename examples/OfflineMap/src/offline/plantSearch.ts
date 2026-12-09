@@ -44,8 +44,8 @@ export const searchPlants = (query: string): Plant[] => {
                 [plant.locality, ...plant.aliases].some((value) => normalize(value) === text)
                     ? 0
                     : normalize(plant.name).includes(text)
-                    ? 1
-                    : 2;
+                      ? 1
+                      : 2;
             return score(a) - score(b) || a.name.localeCompare(b.name);
         });
 };

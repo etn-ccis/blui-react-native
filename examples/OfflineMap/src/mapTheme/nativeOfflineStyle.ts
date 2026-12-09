@@ -148,7 +148,7 @@ export const createNativeOfflineStyle = (
     const landuse = reference.layers.find((layer) => layer.id === 'landuse');
     if (landuse?.type !== 'fill') throw new Error('BLUI reference style is missing its landuse fill.');
     const layers = reference.layers.map((layer): LayerSpecification => {
-        const sourceLayer = 'source-layer' in layer ? layer['source-layer'] ?? '' : '';
+        const sourceLayer = 'source-layer' in layer ? (layer['source-layer'] ?? '') : '';
         const adapted: LayerSpecification = JSON.parse(
             JSON.stringify(layer, (key, value: unknown) => {
                 if (key === 'source') return 'offline';

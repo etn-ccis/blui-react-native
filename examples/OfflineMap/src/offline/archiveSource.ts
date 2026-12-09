@@ -2,9 +2,7 @@ import { Buffer } from 'buffer';
 import { NativeModules, Platform } from 'react-native';
 
 export type OfflineArchiveSource =
-    | { type: 'file'; path: string }
-    | { type: 'url'; url: string }
-    | { type: 'document'; uri: string };
+    { type: 'file'; path: string } | { type: 'url'; url: string } | { type: 'document'; uri: string };
 
 export type OfflineArchiveHeader = {
     tileType: number;
