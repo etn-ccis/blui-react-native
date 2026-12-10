@@ -36,6 +36,74 @@ configuration does not provide those resources/features. The original theme JSON
 <OfflineMap archiveSource={{ type: 'document', uri: selectedDocumentUri }} />
 ```
 
+## Mobile native implementation flow
+
+The JavaScript component keeps PMTiles metadata and map rendering separate. It uses a small native bridge to resolve each source and read only the 127-byte PMTiles header; MapLibre Native then performs direct range or file reads as tiles are needed.
+
+```mermaid
+flowchart TD
+    A[Start OfflineMap] --> B[Validate archiveSource]
+    B --> C[prepareArchiveSource]
+    C --> D[Call native OfflineArchiveInfo]
+
+    D --> E{Source type}
+    E -->|File| F[Open local file URL]
+    E -->|Bundled| G[Android: filesDir or assets<br/>iOS: Documents or app bundle]
+    E -->|Document| H[Android: content descriptor<br/>iOS: security-scoped file]
+    E -->|HTTP or HTTPS| I[Request Range bytes=0-126]
+
+    F --> J[Read 127-byte header]
+    G --> J
+    H --> J
+    I --> K{206, exact range, identity encoding}
+    K -->|Valid| J
+    K -->|Invalid| L[Reject with actionable range error]
+
+    J --> M[Return base64 header + native URL]
+    M --> N[Parse PMTiles v3 metadata in JavaScript]
+    N --> O[Prepare glyph directory]
+    O --> P[Build vector or raster MapLibre style]
+    P --> Q[Render archive with pmtiles:// URL]
+    Q --> R[MapLibre requests individual ranges or tiles]
+
+    R --> S{Source or component changes}
+    S -->|Yes| T[Cancel request and release descriptor/session]
+    T --> C
+    S -->|No| U[Continue rendering and panning]
+```
+
+### Lifecycle and platform responsibilities
+
+- **React Native:** validates source keys, starts native preparation, parses PMTiles metadata, prepares glyphs, creates the map style, and cancels or replaces sources when props change.
+- **Android:** resolves private files and assets, persists an open `content://` descriptor, converts it to a process-local file URL for MapLibre, and performs range HTTP requests with cancellation.
+- **iOS:** resolves app documents and bundle assets, maintains security-scoped access, and uses `NSURLSession` to validate a 127-byte range response.
+- **MapLibre Native:** receives `pmtiles://` URLs and reads tile data directly; it does not receive the complete archive as JavaScript data.
+
+## Extra implementation effort compared with a conventional remote map
+
+This table summarizes the additional work required for the current native offline-map POC. It compares the POC with the effort of a normal MapLibre implementation that loads a remote style and online tile source.
+
+| Area | Conventional remote map | Offline native POC effort | Incremental work added |
+| --- | --- | --- | --- |
+| Tile source | One HTTPS tile or style URL | File, bundled asset, Android document, or range-enabled HTTPS PMTiles URL | Source union, validation, native URI resolution, and stable source keys |
+| Native integration | SDK dependency only | Custom Android and iOS native modules | Bridge registration, module lifecycle, promises, cancellation, and platform resource handling |
+| Initial archive read | Style metadata loaded by MapLibre | Read exactly 127 bytes and return PMTiles v3 metadata | Native range/file reads, base64 transfer, and JavaScript metadata parsing |
+| HTTP range support | Standard tile requests | Header-range probe plus strict 206, `Content-Range`, and encoding checks | Range request validation and explicit unsupported-server errors; no full-download fallback |
+| Android documents | Not usually required | Granted `content://` document providers may remain open across the MapLibre session | Seekability check, descriptor ownership, process-local file URL, permission documentation, and cleanup |
+| iOS external files | Not usually required | Security-scoped file access and app documents/app-bundle resolution | Security scope acquisition/release and restoration of caller-provided external bookmarks |
+| Bundled/off-device data | App assets are usually images or JSON | PMTiles may be private storage, Android asset, iOS bundle, or iOS document | Platform-specific lookup and copy strategy only where bundling requires it |
+| Map style | Remote style or a small local style | Locally generated vector or raster style, including 31 BLUI light/dark layers | Style abstraction, metadata zoom bounds, schema mapping, glyphs, labels, and raster fallback |
+| Fonts and glyphs | Native SDK or remote glyph URL | Local Open Sans/Noto Devanagari glyph stacks | Glyph assembly, licensing/assets, font fallback, and platform file URL generation |
+| Source switching | Reconfigure or replace a map source | Cancel the old native operation and close its file, document, socket, or session | Request identifiers, active-instance guards, cleanup in React effects, and native invalidation |
+| Network behavior | Network availability generally assumed | Local sources work offline; remote sources require range support and reachability | `NetworkManager` handling for ADB/local files and clear validation of HTTP/TLS/cleartext policies |
+| Errors | SDK/network error callbacks | Source-specific URI, range, document, archive, tile, and lifecycle failures | Actionable native errors and React loading/error states |
+| Build and distribution | JavaScript package and SDK install | Native modules require a native rebuild and platform configuration | Android/iOS source changes, auto-link verification, app rebuild, ATS/network security, and permissions |
+| Validation | Online device/emulator tests | Same plus range fixtures, malformed archives, canceled reads, source switching, and loss of network/filesystem access | Platform matrix for file, document, bundled, remote, raster, MVT, and unsupported MLT data |
+
+### Effort outcome
+
+The conventional implementation primarily assembles SDK configuration and remote resources. The POC adds native source abstraction, PMTiles range handling, local resource lifecycle, platform permissions, and stricter format validation. A reusable package would also need cache management, downloads/import, telemetry, broader format support, Expo decisions, and automated native test coverage beyond the POC scope.
+
 ### Direct archive access
 
 MapLibre Native reads tiles directly from `pmtiles://https://...` or `pmtiles://file://...`
@@ -67,204 +135,40 @@ by URL or read directly from accessible external storage.
 Rebuild the native app once after these changes; Metro reload alone cannot install the
 `OfflineArchiveInfo` module.
 
-### Running the laptop-archive example
+### Using a tile already on the device
 
-`App.tsx` uses a laptop URL, so the India archive is not copied to the emulator.
-If the archive is already hosted by your web development server or another range-enabled host,
-pass that URL directly; `serve:archive` is not required by the map component.
-For a file that is only on the laptop, this optional development server is provided:
+Set `src/offline/devArchive.json` to the archive filename and use:
 
-```sh
-npm run serve:archive -- public/maps/india.pmtiles
-# In another terminal for Android:
-adb reverse tcp:8082 tcp:8082
+```tsx
+<OfflineMap archiveSource={{ type: 'bundled', filename: 'pune.pmtiles' }} />
 ```
 
-It serves only the specified filename, here `/india.pmtiles`, at port 8082 and requires range requests.
-Android uses `http://127.0.0.1:8082/india.pmtiles` through the ADB tunnel (no Wi-Fi/internet needed
-while the laptop remains connected); the iOS simulator uses
-`http://localhost:8082/india.pmtiles`. To display another archive, restart the server with
-its path and change the URL in `archiveSource` to match its filename. Responses are marked
-`no-store`; reusing a URL for different archives can mix old cached ranges with new data.
-Alternatively, change `archiveSource` to another URL/file/document.
-For a physical Android device, the same USB/ADB tunnel works. For network access without ADB,
-explicitly bind to a reachable interface using the third argument,
-for example `npm run serve:archive -- /path/to/world.pmtiles 8082 0.0.0.0`, and use the
-laptop's reachable address in the prop. This server has no authentication; expose it only
-on a trusted development network. This URL-based example requires the laptop connection.
-For completely offline operation, pass a local file/document source instead.
+The native helper reads the archive without JavaScript, HTTP, localhost, ADB reverse, or
+a laptop server. On Android it checks app-private storage at
+`offline-map/<filename>` and then packaged Android assets at `offline-map/<filename>`.
+On iOS it checks `Documents/offline-map/<filename>` and then the app bundle subdirectory
+`offline-map`. No network connection is used.
 
-For a different vector schema or a custom raster style, pass `createStyle`, a function receiving
-`{ archiveUrl, glyphUrl, header }` and returning a MapLibre style. Set the source's
-`url: archiveUrl`, not `tiles: [tileUrl]`; this replaces the old tile-server callback contract.
-The header contains format, zoom, bounds, and center information. Native PMTiles handles
-archive metadata/attribution internally. `rasterTileSize` defaults to 256, and `initialViewState`
-can override the archive bounds. Optional `pins` and `getSearchResults` props supply application
-data; the example in `App.tsx` provides its own sample plants.
+Place or package `pune.pmtiles` in the matching platform location, then rebuild only if the
+archive was added to packaged app assets or the iOS app bundle. App-private and external
+file sources remain available through `archiveSource={{ type: 'file', path: ... }}`.
 
-`src/components` contains React Native controls for search, zoom, fullscreen, location, pins,
-and clusters. The sample searches the two bundled, approximate plant locations, not all map
-features. The native renderer reads PMTiles directly.
-The default glyph pack is included in `assets/glyphs.json` and automatically bundled by Metro
-for Android and iOS. On first use it automatically writes the bundled PBFs into a local glyph
-directory, then uses a `file://` glyph URL. A content-version marker avoids rewriting them on
-subsequent launches; incomplete/failed provisioning is retried. No manual glyph copying,
-font downloads, or localhost glyph server is needed. The same pack is reused for every archive
-passed via `archiveSource` or `archivePath`; the archive must be accessible from its chosen source.
-Raster tiles do not require glyphs. A standalone build includes the pack, so labels work on
-first launch without internet; a debug build still needs Metro to load its JavaScript.
-On Android, `OfflineMap` calls `NetworkManager.setConnected(true)` so local/ADB-hosted URL
-sources are not blocked just because Android reports no internet.
+### Future offline-map library tasks
 
-### Regenerating the bundled glyph pack
+For a reusable library, implement and test at least:
 
-The checked-in pack contains 256 BMP ranges for each of Open Sans Regular, Italic,
-Bold, and SemiBold, with Latin, Greek, Cyrillic, and Devanagari coverage. It does not
-provide every writing system or supplementary-plane character. For additional scripts,
-regenerate with suitable redistributable fallback fonts, or supply `glyphDirectory`.
-
-To regenerate, obtain the four static Open Sans TTFs from
-[Open Sans](https://github.com/googlefonts/opensans/tree/main/fonts/ttf) and the
-[Noto Sans Devanagari TTF](https://github.com/google/fonts/tree/main/ofl/notosansdevanagari).
-Set `FONT_DIRECTORY`, `DEVANAGARI_FONT`, `OPEN_SANS_LICENSE`, and `NOTO_LICENSE` to
-their local paths. Include the fonts' original copyright/license notices:
-
-```sh
-npm run generate:glyphs -- /tmp/offlinemap-glyphs "$FONT_DIRECTORY/OpenSans-Regular.ttf" "$DEVANAGARI_FONT"
-npm run generate:glyphs -- "/tmp/offlinemap-glyphs/Open Sans Italic" "$FONT_DIRECTORY/OpenSans-Italic.ttf" "$DEVANAGARI_FONT"
-npm run generate:glyphs -- "/tmp/offlinemap-glyphs/Open Sans Bold" "$FONT_DIRECTORY/OpenSans-Bold.ttf" "$DEVANAGARI_FONT"
-npm run generate:glyphs -- "/tmp/offlinemap-glyphs/Open Sans SemiBold" "$FONT_DIRECTORY/OpenSans-SemiBold.ttf" "$DEVANAGARI_FONT"
-npm run bundle:glyphs -- /tmp/offlinemap-glyphs assets/glyphs.json "$OPEN_SANS_LICENSE" "$NOTO_LICENSE"
-```
-
-The packer rejects missing or empty PBF files and embeds the supplied license notices.
-Ranges not covered by the supplied fonts remain empty. Regeneration is a development-time
-operation, not part of app startup. Reload Metro or rebuild the standalone app after updating
-the pack; its content version triggers automatic local provisioning.
-
-For local-file sources, provide an existing app-accessible PMTiles path. Transferring an
-archive from the laptop is optional, not part of rendering; URL/document sources avoid that
-step. The sample plant locations lie outside the Pune archive and need a larger archive
-for map detail. Rebuild the native app after installing its dependencies.
-
-The optional `glyphDirectory` prop overrides the bundled pack with device-local glyph files.
-All stacks, including Open Sans Regular, must use a subdirectory named for the exact font
-stack, e.g. `Open Sans Regular/0-255.pbf`, following the native
-`{fontstack}/{range}.pbf` layout. This replaces the previous server's flat Regular directory.
-Explicit overrides do not silently fall back to
-bundled fonts. A custom style can use the bundled Open Sans faces and supplied `glyphUrl`;
-other fonts require a custom glyph directory. Custom vector schemas still require `createStyle`,
-and sprites, if used, must also be supplied locally.
-The map is a proof of concept: fullscreen hides the status bar, and location
-requires device permission. Plant coordinates are approximate and must not be used operationally.
-
-# Getting Started
-
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
-
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
-
-```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
-```
-
-## Step 2: Build and run your app
-
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
-
-### Android
-
-```sh
-# Using npm
-npm run android
-
-# OR using Yarn
-yarn android
-```
-
-### iOS
-
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
-
-Use a maintained Ruby (3.1 or newer) rather than macOS system Ruby. On Apple Silicon
-with Homebrew Ruby installed, set the following in the terminal used for the commands below:
-
-```sh
-export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-ruby -v
-bundle --version
-```
-
-The explicit SDK selects the macOS SDK from the active Xcode installation when
-Command Line Tools and Xcode SDK versions differ.
-
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
-
-```sh
-bundle install
-```
-
-Then, and every time you update your native dependencies, run:
-
-```sh
-cd ios
-bundle exec pod install
-cd ..
-```
-
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+1. Package API and platform adapters (file, HTTP(S), Android `content://`, iOS security-scoped files).
+2. Native PMTiles modules for Android and iOS with consistent cancellation, range, timeout, and error contracts.
+3. Source resolver: ordered candidates, emulator aliases, ADB, LAN discovery, HTTPS, redirects, and offline fallback.
+4. Range HTTP validation (206, exact/compatible `Content-Range`, identity encoding, size limits, redirects, DNS/TLS).
+5. PMTiles v3 parsing and explicit support matrix for MVT, raster, MLT, compression, tilesets, bounds, zoom, and attribution.
+6. Cache policy and storage: bounded disk cache, ETags, integrity/partial downloads, eviction, migration, and cache reset.
+7. Optional bundled/downloaded archive management: import, copy, rename, manifest, checksum, progress, resume, and removal.
+8. Native resource lifecycle: close descriptors, sockets, sessions, workers, and file handles; source replacement and app backgrounding.
+9. Glyph and sprite managers: packed assets, scripts, font stacks, licensing, custom glyph directories, and sprite variants.
+10. Style abstraction: OpenMapTiles/MVT and raster presets, custom style injection, theme mapping, and schema compatibility checks.
+11. Logging, diagnostics, and developer UI: server reachability, source URL, range support, PMTiles metadata, cache stats, and actionable errors.
+12. Security and privacy: cleartext opt-in, certificate and host policy, pinned hosts if needed, document permission persistence, and data cleanup.
+13. React lifecycle and TypeScript API: stable source keys, SSR/strict-mode safety, controlled camera, retry, loading/error states, accessibility.
+14. Automated tests on Android/iOS simulators and physical devices, plus range-server fixtures, malformed archives, network loss, and source switching.
+15. Distribution: package boundaries, native auto-linking, Expo support decision, changelog, semver, example app, and migration guide.

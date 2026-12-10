@@ -1,59 +1,46 @@
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
-const [file, port = '8082', host = '127.0.0.1'] = process.argv.slice(2);
-if (!file || !/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-    throw new Error('Usage: node scripts/serve-archive.mjs ARCHIVE.pmtiles [PORT=8082] [HOST=127.0.0.1]');
+const [archiveArg, platform = 'android', bundleId = 'org.reactjs.native.example.OfflineMap'] = process.argv.slice(2);
+if (!archiveArg) throw new Error('Usage: npm run install:archive -- ARCHIVE.pmtiles [android|ios]');
+
+const archive = path.resolve(archiveArg);
+if (!fs.existsSync(archive) || !fs.statSync(archive).isFile()) throw new Error(`Archive not found: ${archive}`);
+const archiveName = path.basename(archive);
+const fd = fs.openSync(archive, 'r');
+const header = Buffer.alloc(127);
+try {
+    if (fs.readSync(fd, header, 0, 127, 0) !== 127 ||
+        header.subarray(0, 7).toString('ascii') !== 'PMTiles' || header[7] !== 3) {
+        throw new Error('Expected a PMTiles v3 archive.');
+    }
+} finally {
+    fs.closeSync(fd);
 }
-const archive = path.resolve(file);
-if (!fs.statSync(archive).isFile()) throw new Error('Archive must be a file.');
-const archivePath = `/${encodeURIComponent(path.basename(archive))}`;
-const server = http.createServer((request, response) => {
-    if (request.url !== archivePath) {
-        response.writeHead(404).end();
-        return;
+
+if (platform === 'android') {
+    const devices = spawnSync('adb', ['devices'], { encoding: 'utf8' });
+    if (devices.status !== 0 || !/^.*\tdevice\s*$/m.test(devices.stdout)) {
+        throw new Error('No Android emulator or device is available. Start it, then run this command again.');
     }
-    if (request.method !== 'GET') {
-        response.writeHead(405, { Allow: 'GET' }).end();
-        return;
-    }
-    let stat;
-    try {
-        stat = fs.statSync(archive);
-    } catch (error) {
-        console.error('Unable to access archive:', error);
-        response.writeHead(500).end();
-        return;
-    }
-    const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? '');
-    const start = Number(match?.[1]);
-    const end = Math.min(Number(match?.[2]), stat.size - 1);
-    if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-        start < 0 || start >= stat.size || end < start) {
-        response.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }).end();
-        return;
-    }
-    response.writeHead(206, {
-        'Accept-Ranges': 'bytes',
-        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-        'Content-Length': end - start + 1,
-        'Content-Type': 'application/octet-stream',
-        'Cache-Control': 'no-store',
-        ETag: `"${stat.size}-${stat.mtimeMs}"`,
-    });
-    const stream = fs.createReadStream(archive, { start, end });
-    stream.on('error', (error) => {
-        console.error('Unable to read archive range:', error);
-        response.destroy(error);
-    });
-    response.on('close', () => stream.destroy());
-    stream.pipe(response);
-});
-server.on('error', (error) => {
-    console.error('Archive server failed:', error);
-    process.exitCode = 1;
-});
-server.listen(Number(port), host, () => {
-    console.log(`Serving ${archive} at http://${host}:${port}${archivePath} (range reads only).`);
-});
+    const push = spawnSync('adb', ['push', archive, `/data/local/tmp/${archiveName}`], { encoding: 'utf8' });
+    if (push.status !== 0) throw new Error(push.stderr || 'Unable to push the archive to Android.');
+
+    const copyCommand = `mkdir -p files/offline-map && cp /data/local/tmp/${archiveName.replaceAll("'", "'\\''")} files/offline-map/${archiveName.replaceAll("'", "'\\''")} && rm /data/local/tmp/${archiveName.replaceAll("'", "'\\''")}`;
+    const copy = spawnSync('adb', ['shell', 'run-as', 'com.offlinemap', 'sh', '-c', copyCommand], { encoding: 'utf8' });
+    if (copy.status !== 0) throw new Error(copy.stderr || 'Unable to copy the archive into app-private storage.');
+} else if (platform === 'ios') {
+    const container = spawnSync('xcrun', ['simctl', 'get_app_container', 'booted', bundleId, 'data'], { encoding: 'utf8' });
+    if (container.status !== 0) throw new Error(container.stderr || 'No iOS simulator app container found. Install and start the app first.');
+    const destinationDirectory = path.join(container.stdout.trim(), 'Documents', 'offline-map');
+    fs.mkdirSync(destinationDirectory, { recursive: true });
+    fs.copyFileSync(archive, path.join(destinationDirectory, archiveName));
+} else {
+    throw new Error(`Unsupported platform: ${platform}. Use android or ios.`);
+}
+
+const configPath = path.resolve('src/offline/devArchive.json');
+fs.writeFileSync(configPath, `${JSON.stringify({ filename: archiveName }, null, 4)}\n`);
+console.log(`Installed ${archiveName} on the ${platform === 'ios' ? 'iOS simulator' : 'Android device/emulator'}.`);
+console.log(`Reload the app; OfflineMap now reads it from app-private device storage.`);

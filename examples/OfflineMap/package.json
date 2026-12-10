@@ -6,7 +6,6 @@
         "android": "react-native run-android",
         "generate:glyphs": "node scripts/generate-glyphs.js",
         "bundle:glyphs": "node scripts/bundle-glyphs.mjs",
-        "serve:archive": "node scripts/serve-archive.mjs",
         "ios": "react-native run-ios",
         "lint": "eslint ",
         "lint:fix": "eslint \"src/**/**.ts\" --fix",

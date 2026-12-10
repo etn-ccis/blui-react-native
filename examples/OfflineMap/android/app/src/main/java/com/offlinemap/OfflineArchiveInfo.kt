@@ -15,6 +15,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
+import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -85,8 +86,8 @@ class OfflineArchiveInfo(context: ReactApplicationContext) : ReactContextBaseJav
           "http", "https" -> {
             val connection = URL(location).openConnection() as HttpURLConnection
             info.connection.set(connection)
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
+            connection.connectTimeout = 2500
+            connection.readTimeout = 2500
             connection.setRequestProperty("Range", "bytes=0-126")
             connection.setRequestProperty("Accept-Encoding", "identity")
             require(connection.responseCode == 206) { "Archive URL must support HTTP Range (206); no full download is performed." }
@@ -95,6 +96,23 @@ class OfflineArchiveInfo(context: ReactApplicationContext) : ReactContextBaseJav
             val encoding = connection.getHeaderField("Content-Encoding")
             require(encoding == null || encoding.equals("identity", true)) { "Compressed HTTP ranges are unsupported." }
             connection.inputStream.use { header(it) }
+          }
+          "app" -> {
+            val filename = requireNotNull(uri.lastPathSegment) { "Missing bundled archive filename." }
+            require(filename == File(filename).name) { "Bundled archive filename must not contain a path." }
+            val privateFile = File(reactApplicationContext.filesDir, "offline-map/$filename")
+            val file = if (privateFile.isFile) {
+              privateFile
+            } else {
+              val assetFile = File(reactApplicationContext.filesDir, "offline-map/$filename")
+              reactApplicationContext.assets.open(filename).use { input ->
+                assetFile.parentFile?.mkdirs()
+                assetFile.outputStream().use { output -> input.copyTo(output) }
+              }
+              assetFile
+            }
+            nativeUrl = "file://${file.absolutePath}"
+            FileInputStream(file).use { header(it) }
           }
           else -> throw IllegalArgumentException("Unsupported archive URI.")
         }

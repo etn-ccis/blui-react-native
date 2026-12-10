@@ -2,7 +2,10 @@ import { Buffer } from 'buffer';
 import { NativeModules, Platform } from 'react-native';
 
 export type OfflineArchiveSource =
-    { type: 'file'; path: string } | { type: 'url'; url: string } | { type: 'document'; uri: string };
+    | { type: 'file'; path: string }
+    | { type: 'bundled'; filename: string }
+    | { type: 'url'; url: string }
+    | { type: 'document'; uri: string };
 
 export type OfflineArchiveHeader = {
     tileType: number;
@@ -24,8 +27,12 @@ type ArchiveInfoModule = {
 
 export const fileUrl = (path: string): string => `file://${path.split('/').map(encodeURIComponent).join('/')}`;
 
-export const archiveSourceKey = (source: OfflineArchiveSource): string =>
-    source.type === 'file' ? fileUrl(source.path) : source.type === 'url' ? source.url : source.uri;
+export const archiveSourceKey = (source: OfflineArchiveSource): string => {
+    if (source.type === 'file') return fileUrl(source.path);
+    if (source.type === 'bundled') return `app://offline-map/${encodeURIComponent(source.filename)}`;
+    if (source.type === 'document') return source.uri;
+    return source.url;
+};
 
 let nextId = 0;
 
@@ -36,25 +43,29 @@ export const prepareArchiveSource = (
     close: () => void;
 } => {
     const info: ArchiveInfoModule | undefined = NativeModules.OfflineArchiveInfo;
-    const uri = archiveSourceKey(source);
     if (!info) throw new Error('OfflineArchiveInfo is unavailable. Rebuild the native app.');
+
+    const location = archiveSourceKey(source);
     if (
-        (source.type === 'file' && !source.path.startsWith('/')) ||
-        (source.type === 'url' && !/^https?:\/\/[^/\s]+(?:[/?#]|$)/.test(uri)) ||
+        (source.type === 'file' && !location.startsWith('file:///')) ||
+        (source.type === 'bundled' && !/^app:\/\/offline-map\/[^/]+$/.test(location)) ||
+        (source.type === 'url' && !/^https?:\/\/[^/\s]+(?:[/?#]|$)/.test(location)) ||
         (source.type === 'document' &&
-            !uri.startsWith('file://') &&
-            !(Platform.OS === 'android' && uri.startsWith('content://')))
+            !location.startsWith('file://') &&
+            !(Platform.OS === 'android' && location.startsWith('content://')))
     ) {
         throw new Error(`Invalid ${source.type} archive source.`);
     }
+
     const id = `archive-info-${++nextId}`;
     let closed = false;
     const close = (): void => {
         closed = true;
         info.release(id);
     };
+
     const ready = info
-        .getInfo(uri, id)
+        .getInfo(location, id)
         .then((result) => {
             if (closed) throw new Error('Archive preparation cancelled.');
             const bytes = Buffer.from(result.header, 'base64');
@@ -64,6 +75,7 @@ export const prepareArchiveSource = (
             const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
             const tileType = view.getUint8(99);
             if (tileType < 1 || tileType > 5) throw new Error(`Unsupported PMTiles tile type: ${tileType}.`);
+
             return {
                 archiveUrl: `pmtiles://${result.url}`,
                 header: {
@@ -84,5 +96,6 @@ export const prepareArchiveSource = (
             close();
             throw error;
         });
+
     return { ready, close };
 };

@@ -1,10 +1,10 @@
 import React, { JSX } from 'react';
-import { Platform } from 'react-native';
 import { Provider as ThemeProvider } from 'react-native-paper';
 import { blue } from '@brightlayer-ui/react-native-themes';
 import { OfflineMap } from './src/OfflineMap';
 import { type BLUIPin, type SearchResultsProvider } from './src/components';
 import { plants, searchPlants } from './src/offline/plantSearch';
+import devArchive from './src/offline/devArchive.json';
 
 const plantPins: BLUIPin[] = plants.map((plant) => ({
     id: plant.id,
@@ -27,8 +27,8 @@ const App = (): JSX.Element => (
     <ThemeProvider theme={blue}>
         <OfflineMap
             archiveSource={{
-                type: 'url',
-                url: `http://${Platform.OS === 'android' ? '127.0.0.1' : 'localhost'}:8082/india.pmtiles`,
+                type: 'bundled',
+                filename: devArchive.filename,
             }}
             pins={plantPins}
             getSearchResults={getPlantResults}

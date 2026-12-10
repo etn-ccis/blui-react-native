@@ -87,6 +87,15 @@ RCT_EXPORT_METHOD(getInfo:(NSString *)location id:(NSString *)identifier
   request.resolve = resolve;
   request.reject = reject;
   request.url = [NSURL URLWithString:location];
+  if ([request.url.scheme isEqualToString:@"app"]) {
+    NSURL *documents = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *documentArchive = [[documents URLByAppendingPathComponent:@"offline-map"] URLByAppendingPathComponent:request.url.lastPathComponent];
+    request.url = [[NSFileManager defaultManager] fileExistsAtPath:documentArchive.path]
+      ? documentArchive
+      : [[NSBundle mainBundle] URLForResource:request.url.lastPathComponent.stringByDeletingPathExtension
+                                      withExtension:request.url.pathExtension
+                                       subdirectory:@"offline-map"];
+  }
   @synchronized(self.requests) { self.requests[identifier] = request; }
   if (request.url.isFileURL) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -103,7 +112,7 @@ RCT_EXPORT_METHOD(getInfo:(NSString *)location id:(NSString *)identifier
     });
   } else if ([request.url.scheme isEqualToString:@"http"] || [request.url.scheme isEqualToString:@"https"]) {
     NSMutableURLRequest *http = [NSMutableURLRequest requestWithURL:request.url
-      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:4];
     [http setValue:@"bytes=0-126" forHTTPHeaderField:@"Range"];
     [http setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
     request.session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration
