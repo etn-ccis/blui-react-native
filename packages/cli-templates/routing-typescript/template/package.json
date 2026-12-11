@@ -48,8 +48,8 @@
         "@types/jest": "^29.5.13",
         "@types/react": "^19.2.0",
         "@types/react-test-renderer": "^19.1.0",
-        "@typescript-eslint/eslint-plugin": "^8.62.0",
-        "@typescript-eslint/parser": "^8.62.0",
+        "@typescript-eslint/eslint-plugin": "^8.75.0",
+        "@typescript-eslint/parser": "^8.75.0",
         "babel-jest": "^30.4.1",
         "eslint": "^8.19.0",
         "eslint-config-prettier": "^10.1.8",
@@ -61,7 +61,7 @@
         "prettier": "2.8.8",
         "react-test-renderer": "19.2.3",
         "typescript": "^5.8.3",
-        "typescript-eslint": "^8.62.0"
+        "typescript-eslint": "^8.75.0"
     },
     "resolutions": {
         "brace-expansion": ">=5.0.8"
